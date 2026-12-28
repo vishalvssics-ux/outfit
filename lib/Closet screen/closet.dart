@@ -99,8 +99,13 @@ class _ClosetPageState extends State<ClosetPage> {
                   child: Center(child: Text('No notifications yet')),
                 )
               else
-                ...provider.notifications.take(6).map(
-                      (n) => ListTile(
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: provider.notifications.length,
+                    itemBuilder: (context, index) {
+                      final n = provider.notifications[index];
+                      return ListTile(
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(
                           n.isRead
@@ -121,8 +126,10 @@ class _ClosetPageState extends State<ClosetPage> {
                           n.message,
                           style: const TextStyle(fontSize: 12),
                         ),
-                      ),
-                    ),
+                      );
+                    },
+                  ),
+                ),
             ],
           ),
         );

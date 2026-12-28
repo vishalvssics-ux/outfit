@@ -26,7 +26,17 @@ class ScanProvider extends ChangeNotifier {
   String? get errorMessage => _errorMessage;
 
   void setMode(int index) {
+    if (_selectedMode == index) return;
     _selectedMode = index;
+    final targetMode = modeApiValue;
+    final matching = _scanHistory.where((s) => s.mode == targetMode);
+    if (matching.isNotEmpty) {
+      _currentScan = matching.first;
+      _generatedPairings = matching.first.generatedOutfits;
+    } else {
+      _currentScan = null;
+      _generatedPairings = [];
+    }
     notifyListeners();
   }
 
@@ -37,6 +47,7 @@ class ScanProvider extends ChangeNotifier {
 
   void selectScan(OutfitScanModel scan) {
     _currentScan = scan;
+    _selectedMode = scan.mode == 'single_item' ? 1 : 0;
     _generatedPairings = scan.generatedOutfits;
     notifyListeners();
   }
@@ -49,24 +60,40 @@ class ScanProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> performScan() async {
+  Future<bool> performScan({String? imageFilePath}) async {
     _isScanning = true;
     _errorMessage = null;
     notifyListeners();
 
     try {
-      final res = await ApiService.post(
-        '/scans',
-        body: {
-          'mode': modeApiValue,
-          'flashUsed': _flashOn,
-        },
-      );
+      final Map<String, dynamic> res;
+      if (imageFilePath != null && imageFilePath.isNotEmpty) {
+        res = await ApiService.sendMultipart(
+          'POST',
+          '/scans',
+          fields: {
+            'mode': modeApiValue,
+            'flashUsed': _flashOn.toString(),
+          },
+          fileField: 'image',
+          filePath: imageFilePath,
+        );
+      } else {
+        res = await ApiService.post(
+          '/scans',
+          body: {
+            'mode': modeApiValue,
+            'flashUsed': _flashOn,
+          },
+        );
+      }
+
       final data = res['data'] as Map<String, dynamic>? ?? {};
       if (data['scan'] is Map<String, dynamic>) {
         final scan =
             OutfitScanModel.fromJson(data['scan'] as Map<String, dynamic>);
         _currentScan = scan;
+        _generatedPairings = scan.generatedOutfits;
         _scanHistory.insert(0, scan);
       }
 
@@ -92,7 +119,11 @@ class ScanProvider extends ChangeNotifier {
           .map(OutfitScanModel.fromJson)
           .toList();
       if (_currentScan == null && _scanHistory.isNotEmpty) {
-        _currentScan = _scanHistory.first;
+        final matching = _scanHistory.where((s) => s.mode == modeApiValue);
+        if (matching.isNotEmpty) {
+          _currentScan = matching.first;
+          _generatedPairings = matching.first.generatedOutfits;
+        }
       }
       notifyListeners();
     } catch (e) {
@@ -113,8 +144,13 @@ class ScanProvider extends ChangeNotifier {
       );
       final data = res['data'] as Map<String, dynamic>? ?? {};
       if (data['scan'] is Map<String, dynamic>) {
-        _currentScan =
+        final updated =
             OutfitScanModel.fromJson(data['scan'] as Map<String, dynamic>);
+        _currentScan = updated;
+        final idx = _scanHistory.indexWhere((s) => s.id == updated.id);
+        if (idx != -1) {
+          _scanHistory[idx] = updated;
+        }
       }
       _isSavingToCloset = false;
       notifyListeners();
@@ -151,6 +187,25 @@ class ScanProvider extends ChangeNotifier {
     } catch (e) {
       _errorMessage = e.toString();
       _isGeneratingPairings = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<bool> deleteScan(String scanId) async {
+    _errorMessage = null;
+    try {
+      await ApiService.delete('/scans/$scanId');
+      _scanHistory.removeWhere((s) => s.id == scanId);
+      if (_currentScan?.id == scanId) {
+        final matching = _scanHistory.where((s) => s.mode == modeApiValue);
+        _currentScan = matching.isNotEmpty ? matching.first : null;
+        _generatedPairings = _currentScan?.generatedOutfits ?? [];
+      }
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _errorMessage = e.toString();
       notifyListeners();
       return false;
     }

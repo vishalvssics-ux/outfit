@@ -96,15 +96,25 @@ class _OutfitHomeScreenState extends State<OutfitHomeScreen> {
                   child: Center(child: Text('No pairings found yet')),
                 )
               else
-                ...pairings.map(
-                  (p) => ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const CircleAvatar(
-                      backgroundColor: Color(0xFFECEAE4),
-                      child: Icon(Icons.checkroom_outlined, color: _forestGreen),
-                    ),
-                    title: Text(p.title),
-                    subtitle: Text(p.subtitle),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: pairings.length,
+                    itemBuilder: (context, index) {
+                      final p = pairings[index];
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0xFFECEAE4),
+                          child: Icon(
+                            Icons.checkroom_outlined,
+                            color: _forestGreen,
+                          ),
+                        ),
+                        title: Text(p.title),
+                        subtitle: Text(p.subtitle),
+                      );
+                    },
                   ),
                 ),
             ],

@@ -1,8 +1,14 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
+import 'package:flutter_outfit/config/api_config.dart';
 import 'package:flutter_outfit/models/scan_model.dart';
 import 'package:flutter_outfit/navigation/main_navigation.dart';
 import 'package:flutter_outfit/providers/closet_provider.dart';
+import 'package:flutter_outfit/providers/home_provider.dart';
+import 'package:flutter_outfit/providers/notification_provider.dart';
+import 'package:flutter_outfit/providers/profile_provider.dart';
 import 'package:flutter_outfit/providers/scan_provider.dart';
 
 class OutfitScannerScreen extends StatefulWidget {
@@ -29,6 +35,8 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
   static const Color _background = Color(0xFFFBFBFB);
 
   int _selectedIndex = 1;
+  final ImagePicker _imagePicker = ImagePicker();
+  String? _localPreviewPath;
 
   @override
   void initState() {
@@ -62,13 +70,36 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
     );
   }
 
-  Future<void> _runScan() async {
+  Future<void> _pickAndScan(ImageSource source) async {
+    try {
+      final XFile? picked = await _imagePicker.pickImage(
+        source: source,
+        imageQuality: 85,
+        maxWidth: 1200,
+      );
+      if (picked == null || !mounted) return;
+
+      setState(() {
+        _localPreviewPath = picked.path;
+      });
+
+      await _runScan(imageFilePath: picked.path);
+    } catch (e) {
+      if (!mounted) return;
+      _showMessage('Could not access image: $e');
+    }
+  }
+
+  Future<void> _runScan({String? imageFilePath}) async {
     final provider = context.read<ScanProvider>();
-    final ok = await provider.performScan();
+    final ok = await provider.performScan(
+      imageFilePath: imageFilePath ?? _localPreviewPath,
+    );
     if (!mounted) return;
     if (ok) {
+      context.read<NotificationProvider>().fetchNotifications();
       final count = provider.currentScan?.detectedPieces.length ?? 0;
-      _showMessage('$count garments detected');
+      _showMessage('$count garment${count == 1 ? '' : 's'} detected');
     } else {
       _showMessage(provider.errorMessage ?? 'Scan failed');
     }
@@ -85,8 +116,8 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (context) {
-        final scans = context.watch<ScanProvider>().scanHistory;
+      builder: (sheetContext) {
+        final scans = sheetContext.watch<ScanProvider>().scanHistory;
         return Padding(
           padding: const EdgeInsets.all(18),
           child: Column(
@@ -104,15 +135,27 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
                   child: Center(child: Text('No scans recorded yet')),
                 )
               else
-                ...scans.take(6).map(
-                      (scan) => ListTile(
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: scans.length > 10 ? 10 : scans.length,
+                    itemBuilder: (context, index) {
+                      final scan = scans[index];
+                      final resolvedUrl =
+                          ApiConfig.resolveMediaUrl(scan.imageUrl);
+                      return ListTile(
                         contentPadding: EdgeInsets.zero,
-                        leading: const CircleAvatar(
-                          backgroundColor: Color(0xFFECEAE4),
-                          child: Icon(Icons.checkroom, color: _forestGreen),
+                        leading: CircleAvatar(
+                          backgroundColor: const Color(0xFFECEAE4),
+                          backgroundImage: resolvedUrl.isNotEmpty
+                              ? NetworkImage(resolvedUrl)
+                              : null,
+                          child: resolvedUrl.isEmpty
+                              ? const Icon(Icons.checkroom, color: _forestGreen)
+                              : null,
                         ),
                         title: Text(
-                          '${scan.detectedPieces.length} garments · ${scan.stylePalette}',
+                          '${scan.detectedPieces.length} garment${scan.detectedPieces.length == 1 ? '' : 's'} · ${scan.stylePalette}',
                           style: const TextStyle(fontSize: 13),
                         ),
                         subtitle: Text(
@@ -121,12 +164,36 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontSize: 11),
                         ),
+                        trailing: IconButton(
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            size: 19,
+                            color: Colors.red,
+                          ),
+                          onPressed: () async {
+                            final deleted = await sheetContext
+                                .read<ScanProvider>()
+                                .deleteScan(scan.id);
+                            if (!mounted) return;
+                            if (deleted) {
+                              setState(() {
+                                _localPreviewPath = null;
+                              });
+                              _showMessage('Scan deleted from history');
+                            }
+                          },
+                        ),
                         onTap: () {
-                          context.read<ScanProvider>().selectScan(scan);
-                          Navigator.pop(context);
+                          setState(() {
+                            _localPreviewPath = null;
+                          });
+                          sheetContext.read<ScanProvider>().selectScan(scan);
+                          Navigator.pop(sheetContext);
                         },
-                      ),
-                    ),
+                      );
+                    },
+                  ),
+                ),
             ],
           ),
         );
@@ -140,6 +207,8 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
     if (!mounted) return;
     if (msg != null) {
       context.read<ClosetProvider>().fetchClothes();
+      context.read<HomeProvider>().fetchHomeDashboard();
+      context.read<ProfileProvider>().fetchProfile();
       _showMessage(msg);
     } else {
       _showMessage(scanProvider.errorMessage ?? 'Could not save to closet');
@@ -151,6 +220,8 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
     final ok = await scanProvider.generatePairings();
     if (!mounted) return;
     if (ok) {
+      context.read<HomeProvider>().fetchHomeDashboard();
+      context.read<ProfileProvider>().fetchProfile();
       final pairings = scanProvider.generatedPairings;
       _showMessage(
         pairings.isNotEmpty
@@ -162,7 +233,7 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
     }
   }
 
-  Widget _buildHeader(bool flashOn) {
+  Widget _buildHeader(bool flashOn, bool isScanning) {
     return Row(
       children: [
         const Expanded(
@@ -185,7 +256,7 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
         const SizedBox(width: 9),
         _buildHeaderButton(
           icon: Icons.photo_library_outlined,
-          onTap: _runScan,
+          onTap: isScanning ? null : () => _pickAndScan(ImageSource.gallery),
         ),
       ],
     );
@@ -193,7 +264,7 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
 
   Widget _buildHeaderButton({
     required IconData icon,
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
   }) {
     return InkWell(
       onTap: onTap,
@@ -245,7 +316,12 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
     return Expanded(
       child: InkWell(
         borderRadius: BorderRadius.circular(22),
-        onTap: () => context.read<ScanProvider>().setMode(index),
+        onTap: () {
+          setState(() {
+            _localPreviewPath = null;
+          });
+          context.read<ScanProvider>().setMode(index);
+        },
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 10),
           decoration: BoxDecoration(
@@ -336,10 +412,98 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
     );
   }
 
-  Widget _buildViewfinder(
-    List<DetectedPieceModel> pieces,
+  Widget _buildViewfinderBackground(
+    String remoteImageUrl,
     bool isScanning,
   ) {
+    final resolvedUrl = ApiConfig.resolveMediaUrl(remoteImageUrl);
+    final hasLocalFile =
+        _localPreviewPath != null && _localPreviewPath!.isNotEmpty;
+
+    if (hasLocalFile) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.file(File(_localPreviewPath!), fit: BoxFit.cover),
+          if (isScanning)
+            Container(
+              color: Colors.black.withValues(alpha: 0.25),
+              child: const Center(
+                child: CircularProgressIndicator(color: Colors.white),
+              ),
+            ),
+        ],
+      );
+    }
+
+    if (resolvedUrl.isNotEmpty) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.network(
+            resolvedUrl,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => _buildViewfinderPlaceholder(isScanning),
+          ),
+          if (isScanning)
+            Container(
+              color: Colors.black.withValues(alpha: 0.25),
+              child: const Center(
+                child: CircularProgressIndicator(color: Colors.white),
+              ),
+            ),
+        ],
+      );
+    }
+
+    return _buildViewfinderPlaceholder(isScanning);
+  }
+
+  Widget _buildViewfinderPlaceholder(bool isScanning) {
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0xFFEDE8DF),
+            Color(0xFFD9D1C5),
+          ],
+        ),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (isScanning)
+            const CircularProgressIndicator(color: _forestGreen)
+          else
+            const Icon(
+              Icons.person_outline,
+              size: 90,
+              color: Color(0xFF7B746A),
+            ),
+          const SizedBox(height: 8),
+          Text(
+            isScanning
+                ? 'Scanning garments...'
+                : 'Mirror outfit viewfinder preview',
+            style: const TextStyle(
+              fontSize: 12,
+              color: Color(0xFF6A635A),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildViewfinder(
+    ScanProvider scanProvider,
+    List<DetectedPieceModel> pieces,
+  ) {
+    final isScanning = scanProvider.isScanning;
     final firstLabel = pieces.isNotEmpty
         ? '${pieces[0].name} ${pieces[0].confidence}%'
         : 'Olive Trench 98%';
@@ -357,48 +521,18 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
-          Container(
-            width: double.infinity,
-            height: double.infinity,
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0xFFEDE8DF),
-                  Color(0xFFD9D1C5),
-                ],
-              ),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (isScanning)
-                  const CircularProgressIndicator(color: _forestGreen)
-                else
-                  const Icon(
-                    Icons.person_outline,
-                    size: 90,
-                    color: Color(0xFF7B746A),
-                  ),
-                const SizedBox(height: 8),
-                Text(
-                  isScanning
-                      ? 'Scanning garments...'
-                      : 'Mirror outfit viewfinder preview',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xFF6A635A),
-                  ),
-                ),
-              ],
+          Positioned.fill(
+            child: _buildViewfinderBackground(
+              scanProvider.currentScan?.imageUrl ?? '',
+              isScanning,
             ),
           ),
           Positioned(
             top: 14,
             left: 12,
             child: _buildFloatingLabel(
-              title: '${pieces.length} garments detected',
+              title:
+                  '${pieces.length} garment${pieces.length == 1 ? '' : 's'} detected',
               dotColor: Colors.green,
             ),
           ),
@@ -429,11 +563,12 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
                   size: 58,
                   color: _forestGreen,
                   iconColor: Colors.white,
-                  onTap: isScanning ? null : _runScan,
+                  onTap: isScanning ? null : () => _runScan(),
                 ),
                 _buildCameraButton(
                   icon: Icons.photo_camera_outlined,
-                  onTap: isScanning ? null : _runScan,
+                  onTap:
+                      isScanning ? null : () => _pickAndScan(ImageSource.camera),
                 ),
               ],
             ),
@@ -478,6 +613,9 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
     List<DetectedPieceModel> pieces,
   ) {
     final palette = scanProvider.currentScan?.stylePalette ?? 'Earth Tones';
+    final allSaved = scanProvider.currentScan != null &&
+        pieces.isNotEmpty &&
+        pieces.every((p) => p.savedClothingId != null);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -497,9 +635,11 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
                   children: [
                     _buildSectionTitle('Detected pieces'),
                     const SizedBox(height: 4),
-                    const Text(
-                      'Ready to save or style now.',
-                      style: TextStyle(fontSize: 12, color: _textMuted),
+                    Text(
+                      allSaved
+                          ? 'Saved to your closet.'
+                          : 'Ready to save or style now.',
+                      style: const TextStyle(fontSize: 12, color: _textMuted),
                     ),
                   ],
                 ),
@@ -533,13 +673,19 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                onPressed:
-                    scanProvider.isSavingToCloset ? null : _handleSaveToCloset,
-                icon: const Icon(Icons.checkroom_outlined, size: 17),
+                onPressed: (scanProvider.isSavingToCloset || allSaved)
+                    ? null
+                    : _handleSaveToCloset,
+                icon: Icon(
+                  allSaved ? Icons.check : Icons.checkroom_outlined,
+                  size: 17,
+                ),
                 label: Text(
                   scanProvider.isSavingToCloset
                       ? 'Saving to closet...'
-                      : 'Save detected pieces to closet',
+                      : allSaved
+                          ? 'Saved to closet'
+                          : 'Save detected pieces to closet',
                 ),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: _forestGreen,
@@ -656,27 +802,37 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
   @override
   Widget build(BuildContext context) {
     final scanProvider = context.watch<ScanProvider>();
-    final pieces = scanProvider.currentScan?.detectedPieces ??
-        const [
-          DetectedPieceModel(
-            name: 'Olive Trench Coat',
-            category: 'Outerwear',
-            color: 'Olive',
-            confidence: 98,
-          ),
-          DetectedPieceModel(
-            name: 'Cream Ribbed Knit',
-            category: 'Tops',
-            color: 'Cream',
-            confidence: 95,
-          ),
-          DetectedPieceModel(
-            name: 'Stone Trouser',
-            category: 'Bottoms',
-            color: 'Stone',
-            confidence: 93,
-          ),
-        ];
+    final defaultPieces = scanProvider.selectedMode == 1
+        ? const [
+            DetectedPieceModel(
+              name: 'Olive Trench Coat',
+              category: 'Outerwear',
+              color: 'Olive',
+              confidence: 98,
+            ),
+          ]
+        : const [
+            DetectedPieceModel(
+              name: 'Olive Trench Coat',
+              category: 'Outerwear',
+              color: 'Olive',
+              confidence: 98,
+            ),
+            DetectedPieceModel(
+              name: 'Cream Ribbed Knit',
+              category: 'Tops',
+              color: 'Cream',
+              confidence: 95,
+            ),
+            DetectedPieceModel(
+              name: 'Stone Trouser',
+              category: 'Bottoms',
+              color: 'Stone',
+              confidence: 93,
+            ),
+          ];
+
+    final pieces = scanProvider.currentScan?.detectedPieces ?? defaultPieces;
 
     return Scaffold(
       backgroundColor: _background,
@@ -686,11 +842,11 @@ class _OutfitScannerScreenState extends State<OutfitScannerScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildHeader(scanProvider.flashOn),
+              _buildHeader(scanProvider.flashOn, scanProvider.isScanning),
               const SizedBox(height: 20),
               _buildModeSwitcher(scanProvider.selectedMode),
               const SizedBox(height: 15),
-              _buildViewfinder(pieces, scanProvider.isScanning),
+              _buildViewfinder(scanProvider, pieces),
               const SizedBox(height: 16),
               _buildDetectedPiecesCard(scanProvider, pieces),
             ],
